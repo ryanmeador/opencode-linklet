@@ -9,7 +9,6 @@ import { randomBytes } from "node:crypto";
 import { resolve } from "node:path";
 import { OpenCode } from "@opencode/client";
 import { Rpc } from "@opencode/plugin/rpc";
-import { SYNTHETIC_SUFFIX } from "../src/transport.js";
 import { actions } from "../src/policy.js";
 
 const root = await mkdtemp("/tmp/opencode/linklet-validation-");
@@ -104,7 +103,7 @@ try {
   const admitted = inbox.find(item => item.type === "synthetic" && item.payload.metadata?.["linklet.v1"]);
   assert.ok(admitted && admitted.type === "synthetic");
   assert.equal(admitted.payload.description, "Message from Validation caller");
-  assert.equal(admitted.payload.text.slice(admitted.payload.text.indexOf("\n\n") + 2, -SYNTHETIC_SUFFIX.length), body);
+  assert.equal(admitted.payload.text.slice(admitted.payload.text.indexOf("\n\n") + 2), body);
   assert.equal((await client.session.active())[idle.sessionID], undefined, "FYI must not wake an idle session");
   assert.equal((await invoke("send_message", { sessionID: idle.sessionID, text: "😀".repeat(16384), delivery: "fyi" })).status, "admitted");
 

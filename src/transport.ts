@@ -24,7 +24,6 @@ export interface Transport {
 // A conservative Linklet limit, not a claim about the host's maximum.
 export const MAX_BODY_BYTES = 64 * 1024;
 export const MAX_WIRE_BYTES = 68 * 1024;
-export const SYNTHETIC_SUFFIX = "\n\nEnd of message from the other session.";
 export function validateBody(body: string): void {
   if (Buffer.byteLength(body, "utf8") > MAX_BODY_BYTES)
     throw new Error(`Message is ${Buffer.byteLength(body, "utf8")} UTF-8 bytes; Linklet's limit is ${MAX_BODY_BYTES} bytes. It was not sent. Shorten the message; Linklet will not truncate or split it.`);
@@ -38,7 +37,7 @@ export const compatibilityGuidance =
 export function encodeSynthetic(input: PeerInput): SessionSyntheticInput {
   validateBody(input.body);
   const text = `Linklet message from session ${input.sender.sessionID} (agent ${input.sender.agentID}).\n` +
-    "Message from another AI session.\n\n" + input.body + SYNTHETIC_SUFFIX;
+    "Message from another AI session.\n\n" + input.body;
   if (Buffer.byteLength(text, "utf8") > MAX_WIRE_BYTES)
     throw new Error(`The message and sender information exceed Linklet's ${MAX_WIRE_BYTES}-byte limit. The message was not sent. Shorten it before trying again.`);
   return {

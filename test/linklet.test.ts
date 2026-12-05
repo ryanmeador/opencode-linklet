@@ -20,7 +20,8 @@ test("destination defaults, not caller selections; explicit canonical agent IDs"
   const result = await f.linklet.create({ project: "project_two", task: "  full task\n" }, call);
   assert.equal(result.directory, "/two");
   assert.equal(f.admissions.length, 1);
-  assert.ok((f.admissions[0] as { text: string }).text.includes("\n\n  full task\n\n\nEnd of message from the other session."));
+  const text = (f.admissions[0] as { text: string }).text;
+  assert.equal(text.slice(text.indexOf("\n\n") + 2), "  full task\n");
   assert.ok(f.checks.some(check => check.action === actions.crossCreate));
   await f.linklet.create({ agent: "Build" }, call);
   assert.equal((f.resources.at(-1) as { agent: string }).agent, "build");

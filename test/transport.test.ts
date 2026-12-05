@@ -1,14 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compatibilityGuidance, encodeSynthetic, MAX_BODY_BYTES, SYNTHETIC_SUFFIX, syntheticTransport, type PeerInput, type Transport } from "../src/transport.js";
+import { compatibilityGuidance, encodeSynthetic, MAX_BODY_BYTES, syntheticTransport, type PeerInput, type Transport } from "../src/transport.js";
 import { call, fixture } from "./helpers.js";
 
 const peer: PeerInput = { body: " \n\tall text\r\n  ", sender: { sessionID: "sender", agentID: "plan" },
   recipient: { sessionID: "recipient", agentID: "build" }, delivery: "steer" };
 test("synthetic framing preserves the exact logical body and reply identity", () => {
   const wire = encodeSynthetic(peer);
-  assert.ok(wire.text.endsWith(peer.body + SYNTHETIC_SUFFIX));
-  assert.equal(wire.text.slice(wire.text.indexOf("\n\n") + 2, -SYNTHETIC_SUFFIX.length), peer.body);
+  assert.equal(wire.text.slice(wire.text.indexOf("\n\n") + 2), peer.body);
   assert.match(wire.text, /sender/);
   assert.match(wire.text, /Message from another AI session\.\n\n/);
   assert.deepEqual((wire.metadata!["linklet.v1"] as Record<string, unknown>).sender, peer.sender);
@@ -25,7 +24,7 @@ test("incoming descriptions use a readable session title without exposing the re
   assert.equal(wire.description?.includes(peer.sender.sessionID), false);
   assert.ok(wire.text.includes(peer.sender.sessionID), "Keep the agent-facing sender ID available for replies");
   assert.deepEqual((wire.metadata!["linklet.v1"] as Record<string, unknown>).sender, peer.sender);
-  assert.equal(wire.text.slice(wire.text.indexOf("\n\n") + 2, -SYNTHETIC_SUFFIX.length), peer.body);
+  assert.equal(wire.text.slice(wire.text.indexOf("\n\n") + 2), peer.body);
 });
 test("missing titles fall back to the sender ID and multiline titles stay on one UI line", () => {
   for (const senderTitle of [undefined, "", " \n\t "])
