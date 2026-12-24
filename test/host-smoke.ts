@@ -25,6 +25,7 @@ await new Promise<void>(done => socket.close(() => done()));
 const url = `http://127.0.0.1:${port}`;
 await mkdir(resolve(root, "config/opencode"), { recursive: true });
 await writeFile(resolve(root, "config/opencode/opencode.json"), JSON.stringify({
+  agents: { plan: { permissions: [{ action: "shell", resource: "git push *", effect: "deny" }] } },
   plugins: [{ package: resolve("test/host-plugin"), options: { server: { url,
     usernameEnv: "OPENCODE_SERVER_USERNAME", passwordEnv: "OPENCODE_SERVER_PASSWORD" } } }],
 }));
@@ -120,32 +121,18 @@ try {
   execFileSync("git", ["--no-pager", "-C", reproProject, "worktree", "add", "--detach", callerWorktree, "HEAD"], { stdio: "ignore" });
   const worktreeCaller = await client.session.create({ location: { directory: callerWorktree }, agent: "plan" });
   assert.equal(worktreeCaller.projectID, canonicalCaller.projectID);
-  await client.session.update({ sessionID: worktreeCaller.id, permissions: [
+  const sessionPermissions = [
+    { action: "edit", resource: "*", effect: "deny" },
     { action: actions.crossCreate, resource: "*", effect: "deny" },
     { action: actions.discover, resource: "*", effect: "deny" },
-  ] });
+  ] as const;
+  await client.session.update({ sessionID: worktreeCaller.id, permissions: sessionPermissions });
   const sameProject = await invoke("create_session", { project: callerWorktree, checkout: reproProject, agent: "plan" }, worktreeCaller.id);
   assert.equal(sameProject.status, "created");
   assert.equal(sameProject.directory, reproProject);
-  assert.equal((await client.session.get({ sessionID: sameProject.sessionID })).projectID, canonicalCaller.projectID);
-
-  // Actual host permission prompt despite default '*' allow; approve once.
-  const pendingCreate = invoke("create_session", { agent: "Build", title: "Cross-agent validation" });
-  let request;
-  for (let attempt = 0; attempt < 100; attempt++) {
-    request = (await client.permission.request.list({ location: { directory: project } })).data.find(item => item.action === "linklet.cross_agent");
-    if (request) break;
-    await new Promise(done => setTimeout(done, 25));
-  }
-  assert.ok(request, "Expected a real cross-agent approval prompt");
-  await client.permission.reply({ sessionID: caller.id, requestID: request.id, decision: "once" });
-  const built = await pendingCreate;
-  assert.equal(built.status, "created");
-  assert.equal((await invoke("send_message", { sessionID: built.sessionID, text: "Follow-up", delivery: "fyi" })).status, "admitted");
-  assert.equal((await invoke("send_message", { sessionID: caller.id, text: "Reply", delivery: "fyi" }, built.sessionID, "build")).status, "admitted");
-  await client.location.reload();
-  await waitForHarness();
-  assert.equal((await invoke("send_message", { sessionID: built.sessionID, text: "After reload", delivery: "fyi" })).status, "admitted");
+  const sameProjectSession = await client.session.get({ sessionID: sameProject.sessionID });
+  assert.equal(sameProjectSession.projectID, canonicalCaller.projectID);
+  assert.deepEqual(sameProjectSession.permissions, sessionPermissions);
 
   const waitForApproval = async (action: string) => {
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -155,11 +142,31 @@ try {
     }
     throw new Error(`Expected approval prompt: ${action}`);
   };
-  const unrelated = await client.session.create({ location: { directory: project }, agent: "build" });
-  const firstSend = invoke("send_message", { sessionID: unrelated.id, text: "Preauthorize", delivery: "fyi" });
+
+  const built = await invoke("create_session", { agent: "Build", title: "Cross-agent validation" });
+  assert.equal(built.status, "created");
+  // Creation alone doesn't approve peer messaging. The host asks on the first send.
+  const pendingSend = invoke("send_message", { sessionID: built.sessionID, text: "First peer message", delivery: "fyi" });
+  let request = await waitForApproval(actions.crossAgent);
+  await client.permission.reply({ sessionID: caller.id, requestID: request.id, decision: "once" });
+  assert.equal((await pendingSend).status, "admitted");
+  assert.equal((await invoke("send_message", { sessionID: caller.id, text: "Reply", delivery: "fyi" }, built.sessionID, "build")).status, "admitted");
+
+  // The first Git commit above can change the project ID associated with new
+  // sessions while the already-running permission service retains its scope.
+  const approvalParent = await client.session.create({ location: { directory: project }, agent: "build" });
+  const hostVersion = (await client.server.info()).version;
+  if (hostVersion === "2.6.7")
+    assert.notEqual(approvalParent.projectID, caller.projectID, "Regression requires the first commit to change the session project ID");
+  const firstChild = await client.session.create({ parentID: approvalParent.id, agent: "plan" });
+  const firstSend = invoke("send_message", { sessionID: approvalParent.id, text: "Preauthorize", delivery: "fyi" }, firstChild.id);
   request = await waitForApproval("linklet.cross_agent");
-  await client.permission.reply({ sessionID: caller.id, requestID: request.id, decision: "always" });
+  assert.equal(request.sessionID, firstChild.id);
+  assert.deepEqual(request.save, ["*"]);
+  await client.permission.reply({ sessionID: firstChild.id, requestID: request.id, decision: "always" });
   assert.equal((await firstSend).status, "admitted");
+  const nextChild = await client.session.create({ parentID: approvalParent.id, agent: "plan" });
+  assert.equal((await invoke("send_message", { sessionID: approvalParent.id, text: "Saved child approval", delivery: "fyi" }, nextChild.id)).status, "admitted");
   const another = await client.session.create({ location: { directory: project }, agent: "build" });
   assert.equal((await invoke("send_message", { sessionID: another.id, text: "Saved approval", delivery: "fyi" })).status, "admitted");
 
@@ -167,10 +174,46 @@ try {
   await mkdir(otherDirectory);
   execFileSync("git", ["--no-pager", "init", otherDirectory], { stdio: "ignore" });
   const foreign = await client.session.create({ location: { directory: otherDirectory }, agent: "build" });
+  assert.notEqual(foreign.projectID, worktreeCaller.projectID);
+  for (let attempt = 0; ; attempt++) {
+    const { data: agents } = await client.agent.list({ location: { directory: otherDirectory } });
+    const plan = agents.find(agent => agent.id === "plan");
+    if (plan?.permissions.some(rule => rule.action === "shell" && rule.resource === "git push *" && rule.effect === "deny")) break;
+    assert.ok(attempt < 100, "Destination Plan permissions did not become ready");
+    await new Promise(done => setTimeout(done, 25));
+  }
+  await client.session.update({ sessionID: worktreeCaller.id, permissions: [
+    ...sessionPermissions.filter(rule => rule.action !== "edit"),
+    { action: "edit", resource: "blocked-allow.txt", effect: "allow" },
+    { action: "edit", resource: "blocked-ask.txt", effect: "ask" },
+    { action: "shell", resource: "git push", effect: "ask" },
+  ] });
+  const createdInForeign = await invoke("create_session", { project: foreign.projectID, agent: "plan" }, worktreeCaller.id);
+  assert.equal(createdInForeign.status, "created");
+  const foreignSession = await client.session.get({ sessionID: createdInForeign.sessionID });
+  assert.equal(foreignSession.projectID, foreign.projectID);
+  assert.ok(foreignSession.permissions?.some(rule => rule.action === actions.crossCreate && rule.effect === "deny"));
+  assert.ok(!foreignSession.permissions?.some(rule => rule.effect === "allow"));
+  for (const resource of ["blocked-allow.txt", "blocked-ask.txt"]) {
+    const result = await client.permission.create({ sessionID: foreignSession.id, action: "edit", resources: [resource] });
+    assert.equal(result.effect, "deny", `Source ${resource} rule must not weaken the Plan agent's edit denial`);
+  }
+  const barePush = await client.permission.create({ sessionID: foreignSession.id, action: "shell", resources: ["git push"] });
+  assert.equal(barePush.effect, "deny", "OpenCode's trailing-space wildcard also matches the bare command");
+  const planFile = await client.permission.create({ sessionID: foreignSession.id, action: "edit", resources: [resolve(root, ".opencode/plan/notes.md")] });
+  assert.equal(planFile.effect, "allow", "An inherited restriction for another file must not erase the Plan agent's exception");
+  await assert.rejects(invoke("create_session", { project: foreign.projectID, worktree: {} }, worktreeCaller.id));
   assert.equal((await invoke("send_message", { sessionID: foreign.id, text: "Known ID across projects", delivery: "fyi" })).status, "admitted");
   const channelKey = `v1/channel/${[caller.id, foreign.id].sort().map(encodeURIComponent).join("/")}`;
   const record = await rpc.stored({ key: channelKey }, { location: { directory: otherDirectory } });
   assert.ok(record, "Channel storage must be visible from both projects");
+
+  const savedGrant = (await client.permission.saved.list({ projectID: caller.projectID })).find(rule => rule.action === actions.crossAgent);
+  assert.ok(savedGrant, "Always allow must persist in the running permission service's project");
+  await client.permission.saved.remove({ id: savedGrant.id });
+  await client.location.reload();
+  await waitForHarness();
+  assert.equal((await invoke("send_message", { sessionID: built.sessionID, text: "After reload", delivery: "fyi" })).status, "admitted");
 
   await client.session.update({ sessionID: caller.id, permissions: [{ action: "linklet.send_message", resource: built.sessionID, effect: "deny" }] });
   await assert.rejects(invoke("send_message", { sessionID: built.sessionID, text: "Must be denied", delivery: "fyi" }));
@@ -208,7 +251,7 @@ try {
   await server.ready;
   await waitForHarness();
   assert.equal((await invoke("send_message", { sessionID: built.sessionID, text: "After server restart", delivery: "fyi" })).status, "admitted");
-  console.log(`Host validation passed (OpenCode ${(await client.server.info()).version}). Artifacts: ${root}`);
+  console.log(`Host validation passed (OpenCode ${hostVersion}). Artifacts: ${root}`);
 } catch (error) {
   console.error(logs);
   throw error;

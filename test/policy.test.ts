@@ -52,12 +52,25 @@ test("default ask escalates wildcard allows, honors explicit grants and project-
   await f.linklet.permissionHook(event);
   assert.equal(event.effect, "allow");
 });
+test("saved approval follows the live permission scope when the first commit changes the session's project ID", async () => {
+  const f = fixture();
+  f.sessions.get(call.sessionID)!.projectID = "project_after_first_commit";
+  const event = { sessionID: call.sessionID, agent: call.agent, action: actions.crossAgent, resources: ["*"], effect: "allow" as "allow" | "ask" };
+  f.state.saved.push({ action: actions.crossAgent, resource: "*", projectID: "project_after_first_commit" });
+  await f.linklet.permissionHook(event);
+  assert.equal(event.effect, "ask");
+
+  event.effect = "allow";
+  f.state.saved.push({ action: actions.crossAgent, resource: "*", projectID: "project_one" });
+  await f.linklet.permissionHook(event);
+  assert.equal(event.effect, "allow");
+});
 test("approval prompts describe the requested operation without permission-engine jargon", async () => {
   const f = fixture();
   for (const [action, message] of [
     [actions.discover, "Allow Linklet to look up projects or sessions outside this project? Conversation history is not included."],
-    [actions.crossCreate, "Allow Linklet to create a session in another project?"],
-    [actions.crossAgent, "Allow Linklet to create or message a session that uses a different agent?"],
+    [actions.crossCreate, "Allow Linklet to create a worktree in another project?"],
+    [actions.crossAgent, "Allow Linklet to send a peer message to a session that uses a different agent?"],
   ]) {
     const event = { sessionID: call.sessionID, agent: call.agent, action, resources: ["*"],
       effect: "allow" as "allow" | "ask" | "deny", message: "" };

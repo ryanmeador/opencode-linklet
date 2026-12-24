@@ -12,21 +12,23 @@ in control of cross-project and cross-agent access.
 Use it to:
 
 - Have a coordinator session find related work and request updates or routine rebases.
-- Start an investigation in a separate session, optionally with its own worktree,
-  and continue that conversation directly.
+- Start an investigation in another registered project with its own worktree
+  and destination defaults.
 - Let specialists exchange findings without copying entire conversations into
   each other's context.
 
-For a short, self-contained task with an automatic result back, use OpenCode's
-native **subagent** tool. Linklet is for sessions that need to continue
-independently, communicate more than once, or collaborate with existing sessions.
+Use OpenCode's native **subagent** tool for delegated tasks and follow-ups with
+automatic results. When available, use OpenCode's native session and worktree
+tools for straightforward same-project setup, and native session prompting for
+direct user instructions. Linklet helps independent sessions find and
+coordinate with each other.
 
 Linklet is an independent community plugin, not an official Anomaly product.
 
 ## Installation
 
-Requires OpenCode **>=2.2.6 <3.0.0**. Tested on **2.2.6 and 2.3.0**; other
-versions in that range may work but haven't been tested.
+Requires OpenCode **>=2.2.6 <3.0.0**. Host and packaged-install validation
+passed on **2.6.6 and 2.6.7**.
 
 Install from [GitHub](https://github.com/ryanmeador/opencode-linklet):
 
@@ -95,7 +97,7 @@ Linklet adds four tools your agents can use:
 | --- | --- |
 | `find_projects` | Find registered projects and their checkout directories. |
 | `find_sessions` | Find sessions by title, project, relationship, or recent activity—without reading their conversations. |
-| `create_session` | Start an independent session with fresh context, optionally with a worktree and an initial assignment. |
+| `create_session` | Start an independent session with destination defaults and optional project, checkout, worktree, and initial assignment. |
 | `send_message` | Send another session a request or findings, immediately, after its current work, or as an FYI that won't wake it. |
 
 For example, ask your agent:
@@ -105,7 +107,7 @@ For example, ask your agent:
 
 Or:
 
-> Start a separate session in a new worktree to investigate the slow tests.
+> Start a separate session in a new worktree in the backend project to investigate the slow tests.
 > Give it the relevant context and ask it to send its findings back.
 
 You don't need to learn the tool parameters. Agents receive tool descriptions
@@ -121,15 +123,17 @@ details for integrations and troubleshooting.
 - Message acceptance isn't task completion. Idle sessions aren't necessarily
   finished or ready to merge.
 - Omitted agent/model choices use the destination's defaults, not the creator's
-  selections.
+  selections. New sessions inherit the creator's session-level restrictions.
 - Linklet does not merge changes, choose branches, or clean up worktrees.
 
 ## Permissions and collaboration
 
-Linklet asks before discovering or creating work in another project, and before
-communicating across agent IDs when no exception or existing channel applies.
-Creating a session or successfully sending a message establishes a durable
-channel so the pair can reply without repeated cross-agent approval.
+Linklet asks before discovering another project or creating a worktree there, and
+before sending peer messages across agent IDs when no exception or existing
+channel applies. Creating a session in a known checkout requires no additional
+approval just for crossing a project or agent boundary. An authorized peer
+message establishes a durable reply channel when accepted; session creation
+and native delegation do not. Existing channels continue to work.
 
 Agents are told to cooperate with reasonable peer requests, including routine
 rebases, under your instructions and existing permissions. They resolve routine
@@ -139,7 +143,8 @@ conflicts, or material scope changes. Peer messages cannot grant new authority.
 OpenCode's **Allow always** applies to the current project. Explicit denials and
 OpenCode policies still win. Broad wildcard defaults do not bypass Linklet's
 additional approvals; deliberate rules for individual `linklet.*` actions can
-preapprove them.
+preapprove them. These rules apply to Linklet tools; native tools use OpenCode's
+own permissions.
 
 For example, block messages to a particular session:
 

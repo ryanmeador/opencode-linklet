@@ -12,17 +12,21 @@ test("idle creation is independent, uses actual current directory and never star
   const resource = f.resources[0] as Record<string, unknown>;
   assert.equal(resource.parentID, undefined);
   assert.equal(resource.agent, undefined);
-  assert.ok(await f.linklet.channels.has({ sessionID: call.sessionID, agentID: "build" }, { sessionID: result.sessionID!, agentID: "build" }));
+  assert.equal(await f.linklet.channels.has({ sessionID: call.sessionID, agentID: "build" }, { sessionID: result.sessionID!, agentID: "build" }), false);
 });
 test("destination defaults, not caller selections; explicit canonical agent IDs", async () => {
   const f = fixture();
   f.state.defaultAgent = "plan";
+  const permissions = [{ action: "edit", resource: "*", effect: "deny" as const }];
+  f.sessions.get(call.sessionID)!.permissions = permissions;
   const result = await f.linklet.create({ project: "project_two", task: "  full task\n" }, call);
   assert.equal(result.directory, "/two");
   assert.equal(f.admissions.length, 1);
   const text = (f.admissions[0] as { text: string }).text;
   assert.equal(text.slice(text.indexOf("\n\n") + 2), "  full task\n");
-  assert.ok(f.checks.some(check => check.action === actions.crossCreate));
+  assert.deepEqual(f.checks.map(check => check.action), [actions.create]);
+  assert.deepEqual((f.resources[0] as { permissions: unknown }).permissions, permissions);
+  assert.equal(await f.linklet.channels.has({ sessionID: call.sessionID, agentID: call.agent }, { sessionID: result.sessionID!, agentID: "plan" }), false);
   await f.linklet.create({ agent: "Build" }, call);
   assert.equal((f.resources.at(-1) as { agent: string }).agent, "build");
 });
@@ -49,7 +53,7 @@ test("current and registered caller worktrees resolve to its project without cro
     assert.equal(f.checks.some(check => check.action === actions.crossCreate || check.action === actions.discover), false);
   }
 });
-test("duplicate canonical paths prefer the caller's project but explicit foreign IDs still need approval", async () => {
+test("duplicate canonical paths prefer the caller's project but a worktree for a foreign ID needs approval", async () => {
   const f = fixture();
   f.state.projects.push({ ...f.state.projects[0], id: "project_stale" });
   const result = await f.linklet.create({ project: "/one" }, call);
@@ -57,7 +61,7 @@ test("duplicate canonical paths prefer the caller's project but explicit foreign
   await f.linklet.findSessions({ project: "/one" }, call);
   assert.equal(f.checks.some(check => check.action === actions.crossCreate || check.action === actions.discover), false);
   f.deny(actions.crossCreate);
-  await assert.rejects(f.linklet.create({ project: "project_stale" }, call), /denied/);
+  await assert.rejects(f.linklet.create({ project: "project_stale", worktree: {} }, call), /denied/);
   assert.equal(f.resources.length, 1);
 });
 test("unmatched project selectors fail without cross-project prompts or resource creation", async () => {
@@ -78,6 +82,13 @@ test("ambiguous creation requires discovery approval, not cross-project creation
   f.deny("none");
   await assert.rejects(f.linklet.create({ project: "Hollow sphere" }, call), /More than one project.*project_duplicate/);
   assert.equal(f.resources.length, 0);
+});
+test("resolving a foreign name requires discovery approval even for an existing checkout", async () => {
+  const f = fixture();
+  f.deny(actions.discover);
+  await assert.rejects(f.linklet.create({ project: "Hollow sphere" }, call), /denied/);
+  assert.equal(f.resources.length, 0);
+  assert.equal((await f.linklet.create({ project: "/two" }, call)).status, "created");
 });
 test("a caller checkout selector still uses canonical placement unless checkout is specified", async () => {
   const f = fixture();
@@ -110,12 +121,12 @@ test("partial creation retains known worktree and reports uncertain session crea
   assert.equal(f.resources.length, 2);
   assert.equal(f.admissions.length, 0);
 });
-test("channel persistence failure after creation retains idle resources without dispatch", async () => {
+test("creator persistence failure after creation retains idle resources without dispatch", async () => {
   const f = fixture();
   f.state.failStorage = true;
   const result = await f.linklet.create({ task: "do work" }, call);
   assert.equal(result.status, "created");
-  assert.match(result.detail!, /could not save its creator and reply relationship.*No task was sent/);
+  assert.match(result.detail!, /could not save its creator.*No task was sent/);
   assert.equal(f.admissions.length, 0);
 });
 test("already-cancelled creation never requests permission or creates resources", async () => {
@@ -144,9 +155,9 @@ test("cancellation while approval is pending prevents creation even if approval 
   const check = f.ctx.permission.assert;
   Object.assign(f.ctx.permission, { assert: async (input: Parameters<typeof check>[0]) => {
     await check(input);
-    if (input.action === actions.crossAgent) controller.abort();
+    if (input.action === actions.crossCreate) controller.abort();
   } });
-  await assert.rejects(f.linklet.create({ task: "Do work", worktree: {} }, { ...call, signal: controller.signal }), { name: "AbortError" });
+  await assert.rejects(f.linklet.create({ project: "project_two", task: "Do work", worktree: {} }, { ...call, signal: controller.signal }), { name: "AbortError" });
   assert.equal(f.resources.length, 0);
   assert.equal(f.admissions.length, 0);
 });
@@ -186,7 +197,7 @@ test("cancellation during final metadata persistence stops initial task admissio
   const persist = f.ctx.storage.set;
   Object.assign(f.ctx.storage, { set: async (...[key, value]: Parameters<typeof persist>) => {
     await persist(key, value);
-    if (key.startsWith("v1/channel/")) controller.abort();
+    if (key.startsWith("v1/creator/")) controller.abort();
   } });
   const result = await f.linklet.create({ task: "Do work" }, { ...call, signal: controller.signal });
   assert.equal(result.status, "created");
@@ -266,9 +277,9 @@ test("project discovery includes projects with no sessions; pagination and ambig
   assert.equal(page.nextOffset, 2);
   const next = await f.linklet.findProjects({ all: true, offset: page.nextOffset! }, call);
   assert.equal(next.projects[0].id, "project_empty");
-  assert.equal((await f.linklet.project("hollow sphere")).id, "project_two");
+  assert.equal((await f.linklet.create({ project: "hollow sphere" }, call)).directory, "/two");
   f.state.projects.push({ ...f.state.projects[1], id: "project_duplicate" });
-  await assert.rejects(f.linklet.project("hollow sphere"), /More than one project.*exact project ID/);
+  await assert.rejects(f.linklet.findSessions({ project: "hollow sphere" }, call), /More than one project.*exact project ID/);
 });
 test("session discovery defaults to caller project, includes children and never exposes conversation/outcome", async () => {
   const f = fixture();

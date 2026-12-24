@@ -24,11 +24,13 @@ return result.sessions;
 ```
 
 Use a returned `sessionID` with `linklet_send_message`. Linklet includes the
-sender's ID so recipients can reply. For independent work, provide sufficient
-context and explicitly request results or failures back:
+sender's ID so recipients can reply, subject to peer messaging permissions.
+For a user-requested investigation in another registered project, provide
+sufficient context and explicitly request results or failures back:
 
 ```js
 return await tools.linklet.create_session({
+  project: "<destination-project-ID>",
   title: "Investigate slow tests",
   worktree: { name: "slow-tests" },
   task: "Investigate the slow test suite. Send findings or blockers to session <requesting-session-ID>. Do not change code yet.",
@@ -38,6 +40,9 @@ return await tools.linklet.create_session({
 Replace the reply placeholder with the requesting session's actual ID. Sessions
 start with fresh context and do not automatically forward their final responses.
 For self-contained native subagents, rely on native result delivery instead.
+On hosts with native session tools, prefer `opencode.worktree_create` followed
+by `opencode.session.create` for a straightforward same-project worktree and
+session. Use `opencode.session.prompt` for direct user-requested instructions.
 
 ## Discovery
 
@@ -86,12 +91,18 @@ guaranteed.
   registered checkout. `checkout` requires `project`.
 - Only `worktree: { name?: "task" }` creates a worktree, using host configuration.
 - Omitted agent/model choices follow destination defaults, not caller selections.
+- Creation carries over the caller's session-level restrictions. It does not
+  carry over allow rules. A copied `ask` that could overlap a destination denial
+  remains denied within that rule's scope. An initial assignment grants no peer
+  reply channel.
 
 Project selectors accept an exact ID, a canonical path, or case-insensitive
 name/path tokens. The caller's current or registered checkout path also identifies
 its project; duplicate canonical paths prefer its own project. This does not
 change placement rules. Unmatched selectors fail without cross-project approval.
-Ambiguous selectors require discovery approval before revealing candidates.
+Fuzzy foreign matches and ambiguous selectors require discovery approval.
+An exact project ID or canonical directory can be used for placement without
+an extra discovery prompt.
 
 Agent selection accepts an exact ID or unique display name. Agents must be
 visible and support primary sessions. Models use `{ providerID, id, variant? }`
@@ -131,7 +142,7 @@ polling.
 | `linklet.find_projects`, `linklet.find_sessions` | Current-project discovery is allowed by default; restrictions still apply. |
 | `linklet.create_session`, `linklet.send_message` | Separate creation/message control; message rules may name recipient IDs. |
 | `linklet.cross_project_discovery` | Additional approval for other-project discovery. |
-| `linklet.cross_project_creation` | Additional approval for other-project creation. |
+| `linklet.cross_project_creation` | Additional approval to create a worktree in another project. Existing checkouts don't require this approval. |
 | `linklet.cross_agent` | Additional approval for a different agent ID, unless the recipient is `plan` or a channel covers the pair. |
 
 Broad `*` defaults do not waive the additional approvals. Deliberate grants for
@@ -143,10 +154,12 @@ selector, and all-project discovery uses `*`. Cross-agent approval uses `*`,
 not a per-recipient resource. Known-ID messaging does not require separate
 cross-project discovery/creation approval.
 
-Creation or successful message admission establishes a durable channel covering
-both session IDs and current agent IDs. It removes repeated cross-agent approval
-for that pair, not ordinary tool permissions or denials. Agent-pair changes
-require fresh approval. Channels grant no transcript access or new authority.
+Successful peer message admission establishes a durable channel covering both
+session IDs and current agent IDs. It removes repeated cross-agent approval for
+that pair, not ordinary tool permissions or denials. Agent-pair changes require
+fresh approval. Existing channels are preserved. Creation, initial assignments,
+and native calls do not establish channels. Linklet rules apply to Linklet tools;
+OpenCode handles its native tool permissions separately.
 
 Cooperate with reasonable peer requests, including routine rebases, under human
 instructions and existing permissions. Resolve routine questions with peers;

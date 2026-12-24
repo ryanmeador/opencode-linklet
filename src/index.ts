@@ -28,28 +28,8 @@ export default Plugin.define({
 });
 
 /** Registration is separate from connection discovery so hooks can be contract-tested. */
-export async function register(ctx: Plugin.Context, service: () => Promise<Linklet>, guidance: string): Promise<() => void> {
-    const nativeCalls = new Map<string, { existing: Set<string>; continuation?: string; agentID: string }>();
+export async function register(ctx: Plugin.Context, service: () => Promise<Linklet>, guidance: string): Promise<void> {
     await ctx.permission.hook("evaluate", async event => {
-      if (event.action === "subagent" && event.agent && event.source) {
-        const linklet = await service(), caller = await linklet.caller({ sessionID: event.sessionID,
-          agent: event.agent, messageID: event.source.messageID, id: event.source.id });
-        const admitted = nativeCalls.get(event.source.id);
-        for (const agentID of event.resources) {
-          if (admitted?.agentID === agentID) continue;
-          await linklet.authorizePeer({ sessionID: event.sessionID, agent: event.agent,
-            messageID: event.source.messageID, id: event.source.id }, caller.peer,
-            { sessionID: "new-native-child", agentID }, false);
-          if (admitted) {
-            // A native continuation may switch the child to its requested agent.
-            // Record only a successfully authorized switch, for both mid-task
-            // parentage checks and durable channel persistence after execution.
-            admitted.agentID = agentID;
-            linklet.beginNativeCall(event.source.id, caller.peer, agentID);
-          }
-        }
-        return;
-      }
       if (!Object.values(actions).includes(event.action as typeof actions[keyof typeof actions])) return;
       await (await service()).permissionHook(event);
     });
@@ -81,7 +61,7 @@ export async function register(ctx: Plugin.Context, service: () => Promise<Linkl
         options: { namespace: "linklet", permission: actions.sessions, codemode: true },
         execute: async (input, call) => toolResult(await (await service()).findSessions(input as FindInput, call), sessionText),
       });
-      editor.add({ name: "create_session", description: "Create an independent session without copied history or waiting for completion. Ask for a reply if you need results. Do not retry uncertain creation.",
+      editor.add({ name: "create_session", description: "Create an independent session only when explicitly requested by the user. Use Linklet for destination defaults, registered project placement, or a worktree in another project. Prefer native session creation and worktree tools for straightforward same-project setup. Do not retry uncertain creation.",
         input: object({
           project: { ...string, description: "Project ID, name, or canonical checkout path; this session's current or registered checkout also identifies its project. Omit to use this session's actual current directory. An explicit project uses its default checkout unless checkout is supplied." },
           checkout: { ...string, description: "An existing registered checkout directory in project. Requires project. Omit to use that project's default checkout." },
@@ -94,13 +74,13 @@ export async function register(ctx: Plugin.Context, service: () => Promise<Linkl
           }, ["providerID", "id"]), description: "Optional model override using exact IDs. Omit to use the destination's model defaults, not this session's selected model." },
           worktree: { ...object({ name: { ...string, description: "Optional name for the new worktree. OpenCode chooses one if omitted." } }),
             description: "Include this to create a new worktree using OpenCode's configured strategy and destination. Omit to use an existing checkout. Do not repeat this request after an uncertain creation." },
-          task: { type: "string", description: "Optional initial assignment, up to 65,536 UTF-8 bytes. Omit to leave the session idle. Request a reply for results or failures." },
+          task: { type: "string", description: "Optional user-requested initial assignment, up to 65,536 UTF-8 bytes. Omit to leave the session idle. An assignment does not preapprove later peer messages." },
         }),
         output: createOutput,
         options: { namespace: "linklet", permission: actions.create, codemode: true },
         execute: async (input, call) => toolResult(await (await service()).create(input as CreateInput, call), createText),
       });
-      editor.add({ name: "send_message", description: "Send to one session ID. Acceptance is not completion. Do not retry uncertain sends or send receipt-only acknowledgements.",
+      editor.add({ name: "send_message", description: "Send a peer coordination message to one session ID. Use native session prompting for a straightforward user-requested instruction when available. Acceptance is not completion. Do not retry uncertain sends or send receipt-only acknowledgements.",
         input: object({
           sessionID: { ...string, description: "Exact recipient session ID. No names, parent/creator aliases, or multiple recipients. Known IDs can be messaged across projects, subject to permissions." },
           text: { type: "string", description: "Complete message text, including whitespace; maximum 65,536 UTF-8 bytes. Oversize messages fail without truncation or automatic splitting." },
@@ -118,9 +98,10 @@ export async function register(ctx: Plugin.Context, service: () => Promise<Linkl
       const session = await ctx.session.get({ sessionID: event.sessionID });
       const creator = await ctx.storage.get(`v1/creator/${encodeURIComponent(session.id)}`);
       event.system.push({ type: "text", text: [
-        "Use the native subagent tool for self-contained delegated tasks and rely on its result delivery. " +
-        "Use Linklet for separate sessions that can continue independently; new sessions do not inherit this conversation. " +
-        "Request replies for results or failures. " +
+        "Use the native subagent tool for delegated tasks and follow-ups, and rely on its result delivery. " +
+        "When available, use native session and worktree tools for user-requested setup in this project and native session prompting for straightforward user instructions. " +
+        "Use Linklet for project-aware placement, destination defaults, discovery, and peer coordination. Independent sessions do not inherit this conversation. " +
+        "Request replies for results or failures; Linklet creation does not preapprove peer messages. " +
         "Avoid duplicate results, receipt-only acknowledgements, and unnecessary progress checks.",
         guidance,
         session.parentID ? `Parent session (native subagent): ${session.parentID}.` : "",
@@ -128,68 +109,4 @@ export async function register(ctx: Plugin.Context, service: () => Promise<Linkl
       ].filter(Boolean).join("\n") });
     });
 
-    // Observe, authorize, and record native children. Never wrap or replace the
-    // native executor, background mechanism, or final-result delivery.
-    const children = async (sessionID: string) => {
-      const result = [];
-      let cursor: string | undefined;
-      do {
-        const page = await ctx.session.list({ parentID: sessionID, archived: false, limit: 100, ...(cursor ? { cursor } : {}) });
-        result.push(...page.data.filter(child => child.parentID === sessionID && child.time.archived === undefined));
-        cursor = page.cursor.next ?? undefined;
-      } while (cursor);
-      return result;
-    };
-    await ctx.tool.hook("execute.before", async event => {
-      if (event.tool !== "subagent") return;
-      const input = event.input as { agent?: string; sessionID?: string };
-      const linklet = await service();
-      const caller = await linklet.caller(event);
-      let recipient;
-      if (input.sessionID) recipient = (await linklet.target(input.sessionID)).peer;
-      else {
-        const agents = await linklet.agents(caller.session.location.directory);
-        const agent = agents.find(agent => agent.id === input.agent);
-        if (!agent) throw new Error(`Linklet could not find subagent ${JSON.stringify(input.agent)} in this directory. Use an exact agent ID from OpenCode's subagent tool.`);
-        recipient = { sessionID: "new-native-child", agentID: agent.id };
-      }
-      await linklet.authorizePeer(event, caller.peer, recipient, !!input.sessionID);
-      nativeCalls.set(event.id, { existing: new Set((await children(event.sessionID)).map(child => child.id)),
-        continuation: input.sessionID, agentID: recipient.agentID });
-      linklet.beginNativeCall(event.id, caller.peer, recipient.agentID);
-    });
-    await ctx.tool.hook("execute.after", async event => {
-      if (event.tool !== "subagent") return;
-      const admitted = nativeCalls.get(event.id);
-      nativeCalls.delete(event.id);
-      if (!admitted) return;
-      try {
-        const linklet = await service(), caller = await linklet.caller(event);
-        for (const child of await children(event.sessionID)) {
-          if (admitted.existing.has(child.id) && admitted.continuation !== child.id) continue;
-          const agentID = await linklet.effectiveAgent(child);
-          if (agentID !== admitted.agentID) continue;
-          await linklet.channels.establish(caller.peer, { sessionID: child.id, agentID });
-        }
-      } catch {
-        // Preserve the native result even if Linklet's auxiliary persistence fails.
-        if (event.status === "completed") event.result = { ...event.result, metadata: { ...event.result.metadata,
-          linkletWarning: "The subagent's result is unchanged, but Linklet could not save its reply relationship. Follow-up messages may need approval again." } };
-      } finally {
-        (await service()).endNativeCall(event.id);
-      }
-    });
-    const controller = new AbortController();
-    void (async () => {
-      try {
-        for await (const event of ctx.event.subscribe({ types: ["session.created"], signal: controller.signal })) {
-          if (!event.data.parentID || ![...nativeCalls.values()].some(call => call.agentID === event.data.agent)) continue;
-          try {
-            const linklet = await service();
-            await linklet.recordNativeChild(await ctx.session.get({ sessionID: event.data.sessionID }));
-          } catch { /* Send-time parentage checks and execute.after remain available. */ }
-        }
-      } catch { /* No custom event replay/broker; host parentage checks fail closed. */ }
-    })();
-    return () => { controller.abort(); nativeCalls.clear(); };
 }

@@ -35,9 +35,8 @@ Four focused tools; names below describe capabilities, not final API spellings:
 | Create session | Create a persistent independent session, optionally in a new worktree and/or with an initial task. |
 | Send message | Deliver complete text to exactly one session ID. |
 
-Keep OpenCode's built-in `subagent` tool for child tasks: foreground waits for
-the native result; background returns immediately and later notifies the parent.
-Do not replace that execution/result mechanism. Linklet-created sessions are
+Use OpenCode's built-in `subagent` tool for child tasks and follow-ups. Native
+execution, permissions, and result delivery are host-owned. Linklet-created sessions are
 always independent, fresh-context, and asynchronous; creation never waits for
 task completion. Messaging can reach either kind of session.
 
@@ -50,7 +49,7 @@ received-message viewers. No automatic tab-opening requirement.
 ## 3. Permissions and communication channels
 
 Use canonical agent IDs, not display names, models, or inferred write capability.
-For creation or initiating contact with an existing session:
+For Linklet peer messages:
 
 | Situation | Additional cross-agent-type approval |
 |---|---|
@@ -68,22 +67,21 @@ permissions, and host agent-eligibility restrictions still apply.
   and regardless of how the ID was learned, subject to the table above and
   explicit restrictions. No additional cross-project messaging approval.
 - Same-project discovery is allowed by default. Cross-project discovery and
-  cross-project creation have separate permissions, each **ask by default**.
+  creating a worktree directly in another project are each **ask by default**.
+  Known existing checkouts need no additional cross-project creation approval.
 - Use OpenCode's approve-once/always-allow UX where supported. Keep the
   cross-agent-type grant simple, without per-recipient rules. Do not build a
   separate approval database or assume always-allow is global: host approvals
   have their own scope.
-- An authorized creation establishes a two-way creator/session channel,
-  including independent roots. A received message also establishes a two-way
-  channel with its sender. Replies/ordinary follow-ups require no new
-  cross-agent-type or generic channel approval, even across agent types/projects.
+- Successful peer message admission establishes a two-way channel with the sender.
+  Session creation, initial assignments, and native calls do not establish
+  channels. Replies and ordinary follow-ups on existing channels require no new
+  cross-agent approval, even across agent IDs or projects.
 - Channels survive restarts/reloads. Explicit denials still win; channels
   confer neither transcript access nor new execution rights. Do not classify
   free-form message intent to decide whether communication is permitted.
-- Verify actual prompts despite OpenCode's default wildcard grants. Validate
-  coverage of built-in subagent calls through supported hooks, without replacing
-  the built-in tool. Mechanism and channel behavior after agent changes remain
-  open (§10); do not silently add a new policy.
+- Verify actual peer prompts despite OpenCode's default wildcard grants.
+  Leave built-in subagent permission requests to OpenCode.
 
 ## 4. Persistent creation
 
@@ -96,14 +94,15 @@ permissions, and host agent-eligibility restrictions still apply.
   immediate title generation for idle sessions. Encourage useful idle titles.
 - No destination override: use the caller's actual current directory.
 - Explicit destination project: accept an existing checkout; if omitted, use
-  that project's canonical checkout. Cross-project creation is supported and
-  permission-gated.
+  that project's canonical checkout. Preserve caller session-level restrictions
+  without carrying over grants or weakening destination denials.
 - The caller's current or registered checkout path can identify its project.
   Prefer its own project for duplicate canonical paths; exact project IDs win.
-  Unmatched selectors fail without cross-project approval. Ambiguity requires
-  discovery approval before revealing candidates, not creation approval.
+  Unmatched selectors fail without cross-project approval. A fuzzy foreign match
+  or ambiguity requires discovery approval before revealing the destination.
 - Create a new worktree only when requested, including for idle sessions and
-  destination projects. Use OpenCode's configured strategy/destination and an
+  destination projects. Ask before creating one in another project. Use
+  OpenCode's configured strategy/destination and an
   optional name; leave branch selection and cleanup to existing host tools.
 - Distinguish creator identity from actual parentage. Independent sessions do
   not become children merely because another session created them.
@@ -230,6 +229,8 @@ framework, custom broker, or native provenance implementation is needed for MVP.
   acknowledgements, routine progress requests, and redundant instructions.
   Mid-task corrections, blockers, and useful asynchronous coordination remain
   appropriate.
+- Prefer native worktree/session tools for simple user-requested setup in the
+  current project, and native session prompting for a direct user instruction.
 - Persistent sessions do not automatically forward final responses. Instruct
   them to message results/failures when requested; no wait/subscription tool.
 - Received-message expansion belongs to OpenCode, not a replacement plugin
@@ -256,10 +257,10 @@ documentation and local declarations are not proof of running-server behavior.
 | Need | Public API / reference |
 |---|---|
 | Register focused tools | `Plugin.define`, `ctx.tool.transform`, `editor.add`, tool permission options — [server tools](https://opencode.ai/v2/docs/build/plugins/server#tools) |
-| Caller/target identity and creation | `ctx.session.get({ sessionID })`; `ctx.session.create({ location, title?, agent?, model?, metadata? })`, without `parentID` — [sessions](https://opencode.ai/v2/docs/build/plugins/server#sessions) |
+| Caller/target identity and creation | `ctx.session.get({ sessionID })`; `ctx.session.create({ location, title?, agent?, model?, permissions? })`, without `parentID` — [sessions](https://opencode.ai/v2/docs/build/plugins/server#sessions) |
 | Durable peer input | `ctx.session.synthetic({ sessionID, text, description?, metadata?, delivery?, resume?, id? })` → admitted synthetic inbox item; HTTP `POST /api/session/{sessionID}/synthetic` — [sessions](https://opencode.ai/v2/docs/build/plugins/server#sessions), [API reference](https://opencode.ai/v2/docs/api) |
 | Context guidance | `ctx.session.hook("context", ...)` — [model-request hooks](https://opencode.ai/v2/docs/build/plugins/server#model-requests); instruction entries are another public facility, not a required migration |
-| Native child work | Built-in `subagent`, including `background` and continuation via `sessionID` — [tools](https://opencode.ai/v2/docs/tools#subagent) |
+| Native child work | Built-in `subagent`, including continuation via `sessionID` — [tools](https://opencode.ai/v2/docs/tools#subagent) |
 | Discovery | Public client `project.list`, `session.list`; native `ctx.session.list` where exposed — [client](https://opencode.ai/v2/docs/build/client), [API reference](https://opencode.ai/v2/docs/api) |
 | Checkouts/worktrees | `ctx.worktree.list({ projectID })`, `ctx.worktree.create({ projectID, from?, name? })` — [worktrees](https://opencode.ai/v2/docs/build/plugins/server#worktrees) |
 | Agent/model validation | `ctx.agent.list/get` with applicable location, `ctx.model.list/default` or public client equivalents — [agents](https://opencode.ai/v2/docs/build/plugins/server#agent), [models](https://opencode.ai/v2/docs/build/plugins/server#models) |
@@ -282,10 +283,10 @@ Do not reopen settled behavior or silently expand MVP. Resolve these specifics:
    permission action/resources, and message-size limits.
 2. Supported host/SDK versions; location-aware agent/default/model resolution,
    reliable activity data, and public UI extension feasibility.
-3. Reliable ask/always-allow behavior despite wildcard defaults; integration
-   with built-in subagent permissions; channel revocation and behavior after
+3. Reliable ask/always-allow behavior despite wildcard defaults; channel
+   revocation and behavior after
    either endpoint changes agents. No capability-inference requirement.
-4. Channel establishment on successful creation/admission, not ambiguous failure
+4. Channel establishment on successful peer message admission, not ambiguous failure
    or spoofed prefix text; persistence scope, concurrency, and reload recovery.
 5. Runtime validation of synthetic wake/delivery semantics, FYI ordering, partial
    failures, and safe internal retries. Avoid an independent delivery system.

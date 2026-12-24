@@ -36,6 +36,7 @@ export function fixture() {
     ],
   };
   const ctx = {
+    location: { directory: "/one/subdir", project: { id: "project_one" } },
     storage: {
       get: async (key: string) => storage.get(key),
       set: async (key: string, value: unknown) => {
@@ -98,7 +99,7 @@ export function fixture() {
     agent: ctx.agent,
     project: { list: async () => state.projects },
     config: { get: async () => [{ type: "document", info: { default_agent: state.defaultAgent } }] },
-    permission: { saved: { list: async () => state.saved } },
+    permission: { saved: { list: async ({ projectID }: { projectID: string }) => state.saved.filter(grant => grant.projectID === projectID) } },
     session: { active: async () => state.active, form: { list: async () => state.forms } },
     model: { list: async () => ({ data: [] }) },
   } as unknown as OpenCodeClient;

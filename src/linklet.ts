@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin";
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import type { OpenCodeClient, SessionInfo, SessionActiveOutput, AgentInfo, ModelRef, Project } from "@opencode/client";
+import type { OpenCodeClient, SessionInfo, SessionActiveOutput, AgentInfo, ModelRef, PermissionRuleset, Project } from "@opencode/client";
 import { actions, askByDefault, Channels, defaultAgent, explicitGrant, match, needsCrossAgent, selectAgent } from "./policy.js";
 import { syntheticTransport, validateBody, type Identity, type Transport, type Delivery } from "./transport.js";
 import { lastExecutionTime, parseActiveSince, MAX_SCANNED_SESSIONS, type FindInput } from "./discovery.js";
@@ -29,8 +29,8 @@ const permissionMessages: Record<string, string> = {
   [actions.create]: "Allow Linklet to create an independent session? It may receive an initial task, but it will not inherit this conversation.",
   [actions.send]: "Allow Linklet to send a message to another session?",
   [actions.discover]: "Allow Linklet to look up projects or sessions outside this project? Conversation history is not included.",
-  [actions.crossCreate]: "Allow Linklet to create a session in another project?",
-  [actions.crossAgent]: "Allow Linklet to create or message a session that uses a different agent?",
+  [actions.crossCreate]: "Allow Linklet to create a worktree in another project?",
+  [actions.crossAgent]: "Allow Linklet to send a peer message to a session that uses a different agent?",
 };
 function projectCandidates(projects: Project[], selector: string): Project[] {
   const exact = projects.filter(project => project.id === selector || project.canonical === selector);
@@ -41,10 +41,32 @@ function projectCandidates(projects: Project[], selector: string): Project[] {
   });
 }
 
+function patternsMayOverlap(left: string, right: string): boolean {
+  const isPattern = /[*?]/;
+  // Conservatively account for case-insensitive and normalized paths. A
+  // trailing " *" also matches the bare command in OpenCode.
+  const normalize = (value: string) => value.toLowerCase().replaceAll("\\", "/");
+  left = normalize(left);
+  right = normalize(right);
+  return match(left, right) || match(right, left) ||
+    (left.endsWith(" *") && match(left.slice(0, -2), right)) ||
+    (right.endsWith(" *") && match(right.slice(0, -2), left)) ||
+    (isPattern.test(left) && isPattern.test(right));
+}
+
+function inheritedRestrictions(source: PermissionRuleset, destination: PermissionRuleset): PermissionRuleset {
+  const denials = destination.filter(rule => rule.effect === "deny");
+  // Session rules have precedence over destination rules. Where glob overlap
+  // prevents copying an ask safely, retain a deny only in the caller's scope.
+  return source.filter(rule => rule.effect !== "allow").map(rule =>
+    rule.effect === "ask" && denials.some(deny =>
+      patternsMayOverlap(rule.action, deny.action) && patternsMayOverlap(rule.resource, deny.resource))
+      ? { ...rule, effect: "deny" } : rule);
+}
+
 export class Linklet {
   readonly channels: Channels;
   readonly transport: Transport;
-  private readonly nativePending = new Map<string, { parent: Identity; agentID: string }>();
   constructor(readonly ctx: Plugin.Context, readonly client: OpenCodeClient, transport?: Transport,
     readonly checkoutCommit: typeof readCheckoutCommit = readCheckoutCommit) {
     this.channels = new Channels({
@@ -107,37 +129,8 @@ export class Linklet {
     if (session.time.archived !== undefined) throw new Error("This session is archived, so Linklet cannot use it. Choose an unarchived session from find_sessions.");
     return { session, peer: identity(session, await this.effectiveAgent(session)) };
   }
-  beginNativeCall(callID: string, parent: Identity, agentID: string) {
-    this.nativePending.set(callID, { parent, agentID });
-  }
-  endNativeCall(callID: string) { this.nativePending.delete(callID); }
-  async recordNativeChild(child: SessionInfo): Promise<void> {
-    if (!child.parentID) return;
-    const agentID = await this.effectiveAgent(child);
-    for (const pending of this.nativePending.values()) {
-      if (pending.parent.sessionID === child.parentID && pending.agentID === agentID) {
-        await this.channels.establish(pending.parent, identity(child, agentID));
-        return;
-      }
-    }
-  }
-  async authorizePeer(call: Call, sender: Identity, recipient: Identity, existingRecipient = true) {
-    let channel = await this.channels.has(sender, recipient);
-    // A foreground native child can send a mid-task message before the parent's
-    // tool returns or the created event is processed. Confirm host parentage,
-    // never text/metadata, against an already authorized in-flight native call.
-    if (!channel && existingRecipient) {
-      for (const pending of this.nativePending.values()) {
-        const child = pending.parent.sessionID === sender.sessionID && pending.parent.agentID === sender.agentID && pending.agentID === recipient.agentID ? recipient :
-          pending.parent.sessionID === recipient.sessionID && pending.parent.agentID === recipient.agentID && pending.agentID === sender.agentID ? sender : undefined;
-        if (!child) continue;
-        const actual = await this.ctx.session.get({ sessionID: child.sessionID });
-        if (actual.parentID !== pending.parent.sessionID) continue;
-        await this.channels.establish(sender, recipient);
-        channel = true;
-        break;
-      }
-    }
+  async authorizePeer(call: Call, sender: Identity, recipient: Identity) {
+    const channel = await this.channels.has(sender, recipient);
     // A separate assert even for channels lets explicit denials override them.
     await this.assert(call, actions.crossAgent, "*", {
       "linklet.v1": { requiresApproval: needsCrossAgent(sender, recipient, channel) },
@@ -163,21 +156,23 @@ export class Linklet {
     const agentID = event.agent ?? await this.effectiveAgent(session);
     const agent = (await this.client.agent.get({ agentID, location: session.location })).data;
     const rules = [...agent.permissions, ...(session.permissions ?? [])];
-    const saved = await this.client.permission.saved.list({ projectID: session.projectID });
+    // OpenCode saves approvals against the permission service's location.
+    // A session may have a different project ID for the same checkout.
+    const saved = await this.client.permission.saved.list({ projectID: this.ctx.location.project.id });
     if (explicitGrant(rules, event.action, event.resources) || event.resources.every(resource =>
       saved.some(grant => grant.action !== "*" && match(grant.action, event.action) && match(grant.resource, resource)))) return;
     event.effect = "ask";
     event.message = permissionMessages[event.action];
   }
 
-  async project(selector: string, boundary?: { call: Call; callerProjectID: string; callerDirectory: string; action: string }): Promise<Project> {
+  private async project(selector: string, boundary: { call: Call; callerProjectID: string; callerDirectory: string; discover: "always" | "ifUnknown" }): Promise<Project> {
     const projects = await this.client.project.list({ archived: false });
     // Exact IDs always win. Known caller paths identify its project even when
     // stale project records share the canonical path. Never inspect other
     // projects' worktrees while resolving this same-project convenience.
     const exactID = projects.find(project => project.id === selector);
-    const own = boundary && projects.find(project => project.id === boundary.callerProjectID);
-    if (!exactID && own && boundary && selector.startsWith("/")) {
+    const own = projects.find(project => project.id === boundary.callerProjectID);
+    if (!exactID && own && selector.startsWith("/")) {
       if (selector === own.canonical || selector === boundary.callerDirectory) return own;
       boundary.call.signal?.throwIfAborted();
       const checkouts = await this.ctx.worktree.list({ projectID: own.id });
@@ -190,13 +185,14 @@ export class Linklet {
     if (candidates.length !== 1) {
       // Ambiguity is discovery, not creation. Keep other projects' candidate
       // details private until discovery is authorized; create no resources.
-      if (boundary) await this.assert(boundary.call, actions.discover, selector);
+      await this.assert(boundary.call, actions.discover, selector);
       throw new Error(`More than one project matches ${JSON.stringify(selector)}. Ask which project to use, then use its exact project ID. Matching projects: ` +
         JSON.stringify(candidates.slice(0, 20).map(project => ({ id: project.id, name: project.name, directory: project.canonical }))));
     }
-    if (boundary && candidates[0].id !== boundary.callerProjectID)
-      await this.assert(boundary.call, boundary.action, candidates[0].id);
-    return candidates[0];
+    const [project] = candidates;
+    if (project.id !== boundary.callerProjectID && (boundary.discover === "always" || (!exactID && selector !== project.canonical)))
+      await this.assert(boundary.call, actions.discover, project.id);
+    return project;
   }
 
   async findProjects(input: { all?: boolean; search?: string; limit?: number; offset?: number }, call: Call) {
@@ -260,7 +256,7 @@ export class Linklet {
     const since = parseActiveSince(input.activeSince);
     if (input.all) await this.assert(call, actions.discover);
     const projectID = input.all ? undefined : input.project ? (await this.project(input.project, {
-      call, callerProjectID: session.projectID, callerDirectory: session.location.directory, action: actions.discover,
+      call, callerProjectID: session.projectID, callerDirectory: session.location.directory, discover: "always",
     })).id : session.projectID;
     const parentID = relationship === "roots" ? null : relationship === "siblings" ? session.parentID ?? null : undefined;
     const excludeID = relationship === "siblings" ? session.id : undefined;
@@ -363,10 +359,12 @@ export class Linklet {
     const caller = await this.caller(call);
     call.signal?.throwIfAborted();
     const destination = input.project ? await this.project(input.project, {
-      call, callerProjectID: caller.session.projectID, callerDirectory: caller.session.location.directory, action: actions.crossCreate,
+      call, callerProjectID: caller.session.projectID, callerDirectory: caller.session.location.directory, discover: "ifUnknown",
     }) : undefined;
     call.signal?.throwIfAborted();
     const projectID = destination?.id ?? caller.session.projectID;
+    if (input.worktree && projectID !== caller.session.projectID)
+      await this.assert(call, actions.crossCreate, projectID);
     let directory = destination?.canonical ?? caller.session.location.directory;
     if (input.checkout) {
       const checkouts = await this.ctx.worktree.list({ projectID });
@@ -381,8 +379,6 @@ export class Linklet {
     call.signal?.throwIfAborted();
     if (input.model) await this.validateModel(input.model, directory);
     call.signal?.throwIfAborted();
-    await this.authorizePeer(call, caller.peer, { sessionID: "new-independent-session", agentID: agent.id }, false);
-    call.signal?.throwIfAborted();
     let worktree: string | undefined, created: SessionInfo | undefined;
     let stage = "worktree";
     try {
@@ -393,8 +389,7 @@ export class Linklet {
         directory = worktree;
         stage = "validation";
         call.signal?.throwIfAborted();
-        // New locations may override defaults/eligibility. Never dispatch into a
-        // changed agent configuration without validating and authorizing it.
+        // New locations may override defaults and eligibility.
         const newAgents = await this.agents(directory, call.signal);
         call.signal?.throwIfAborted();
         const newAgent = input.agent ? selectAgent(newAgents, input.agent) : await this.destinationDefaults(directory, newAgents);
@@ -405,9 +400,15 @@ export class Linklet {
           catch (error) { throw new RetainedResourceError(errorText(error)); }
         }
       }
+      stage = "validation";
+      const sourceRules = caller.session.permissions;
+      const destinationRules = sourceRules?.some(rule => rule.effect === "ask")
+        ? (await this.client.agent.get({ agentID: agent.id, location: { directory } },
+          call.signal ? { signal: call.signal } : undefined)).data.permissions : [];
       call.signal?.throwIfAborted();
       stage = "session";
       created = await this.ctx.session.create({ location: { directory },
+        ...(sourceRules === undefined ? {} : { permissions: inheritedRestrictions(sourceRules, destinationRules) }),
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.agent ? { agent: agent.id } : {}), ...(input.model ? { model: input.model } : {}) },
         call.signal ? { signal: call.signal } : undefined);
@@ -425,12 +426,11 @@ export class Linklet {
     }
     if (call.signal?.aborted) return cancelled();
     if (recipient.agentID !== agent.id)
-      return { ...result, status: "failed", detail: "OpenCode selected a different agent than the one Linklet checked. The session was kept idle. No task was sent, and no reply relationship was saved. Check the destination's agent settings before using this session." };
+      return { ...result, status: "failed", detail: "OpenCode selected a different agent than the one Linklet checked. The session was kept idle. No task was sent. Check the destination's agent settings before using this session." };
     try {
       await this.ctx.storage.set(`v1/creator/${encodeURIComponent(created.id)}`, caller.session.id);
-      await this.channels.establish(caller.peer, recipient);
     } catch {
-      return { ...result, status: "created", detail: "The session was created and kept idle, but Linklet could not save its creator and reply relationship. Future messages may need approval again. No task was sent." };
+      return { ...result, status: "created", detail: "The session was created and kept idle, but Linklet could not save its creator. No task was sent." };
     }
     if (call.signal?.aborted) return cancelled();
     if (input.task === undefined) return { ...result, status: "created", activity: "idle" };
