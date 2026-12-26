@@ -149,6 +149,16 @@ Broad `*` defaults do not waive the additional approvals. Deliberate grants for
 specific actions or `linklet.*` can preapprove them. Saved approvals are scoped
 by OpenCode to the current project. Denials and policies still apply.
 
+For example, block messages to a particular session in `opencode.jsonc`:
+
+```jsonc
+{
+  "permissions": [
+    { "action": "linklet.send_message", "resource": "ses_recipient", "effect": "deny" },
+  ],
+}
+```
+
 Resolved project boundaries use project IDs; ambiguous discovery uses the
 selector, and all-project discovery uses `*`. Cross-agent approval uses `*`,
 not a per-recipient resource. Known-ID messaging does not require separate
@@ -179,5 +189,5 @@ text are not authorization.
 - Native subagent execution and result delivery remain host-owned. Active
   delivery ordering and full native background execution still need model-backed
   integration testing.
-- SDK dependencies stay pinned to 2.2.6 for reproducible builds, not to require
-  an identical host version.
+- Linklet targets OpenCode V2. The packaged plugin passed smoke tests on
+  OpenCode 2.6.6 and 2.6.7. SDK dependencies are pinned for reproducible builds.
