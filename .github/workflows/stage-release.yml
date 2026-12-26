@@ -1,0 +1,177 @@
+name: Stage release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag (for example, v0.1.2)"
+        required: true
+        type: string
+      stage:
+        description: "Create a GitHub draft and stage on npm after validation"
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: stage-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Validate release tarball
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.version.outputs.commit }}
+      tarball: ${{ steps.version.outputs.tarball }}
+    steps:
+      - name: Validate tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Enter an existing stable release tag such as v0.1.2." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm install --global npm@11.21.3 --ignore-scripts
+      - name: Check package version
+        id: version
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [[ "v$version" != "$RELEASE_TAG" ]]; then
+            echo "$RELEASE_TAG does not match package.json version $version." >&2
+            exit 1
+          fi
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tarball=opencode-linklet-$version.tgz" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - run: npm run check
+      - name: Install OpenCode for smoke testing
+        run: |
+          npm install --prefix "$RUNNER_TEMP/opencode-host" --ignore-scripts --no-audit @opencode/cli-linux-x64@2.6.7
+          echo "$RUNNER_TEMP/opencode-host/node_modules/@opencode/cli-linux-x64/bin" >> "$GITHUB_PATH"
+      - name: Pack and smoke-test the installed package
+        env:
+          LINKLET_PACK_DESTINATION: ${{ runner.temp }}/release-package
+        run: |
+          mkdir -p /tmp/opencode "$LINKLET_PACK_DESTINATION"
+          npm run test:package
+      - name: Audit production dependencies
+        id: audit
+        continue-on-error: true
+        run: npm audit --omit=dev
+      - name: Record audit result
+        if: steps.audit.outcome == 'failure'
+        run: echo 'Review the production dependency audit log before approving this release.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: release-package
+          path: ${{ runner.temp }}/release-package/${{ steps.version.outputs.tarball }}
+          if-no-files-found: error
+
+  github:
+    name: Draft GitHub release
+    if: inputs.stage && github.repository == 'ryanmeador/opencode-linklet'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-package
+      - uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_COMMIT: ${{ needs.package.outputs.commit }}
+          TARBALL: ${{ needs.package.outputs.tarball }}
+        with:
+          script: |
+            const { readFileSync } = require('node:fs');
+            const { createHash } = require('node:crypto');
+            const tag = process.env.RELEASE_TAG;
+            const name = process.env.TARBALL;
+            const data = readFileSync(name);
+            const repo = context.repo;
+            const { data: commit } = await github.rest.repos.getCommit({ ...repo, ref: `tags/${tag}` });
+            if (commit.sha !== process.env.RELEASE_COMMIT) throw new Error(`Tag ${tag} moved after validation.`);
+
+            const releases = await github.paginate(github.rest.repos.listReleases, repo);
+            const matching = releases.filter(release => release.tag_name === tag);
+            if (matching.length > 1) throw new Error(`Multiple releases exist for ${tag}.`);
+
+            let [draft] = matching;
+            if (draft && !draft.draft) throw new Error(`Release ${tag} is already published.`);
+            if (!draft) {
+              ({ data: draft } = await github.rest.repos.createRelease({
+                ...repo, tag_name: tag, target_commitish: commit.sha,
+                name: tag, draft: true, generate_release_notes: true,
+              }));
+            }
+
+            const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
+              ...repo, release_id: draft.id,
+            });
+            const asset = assets.find(asset => asset.name === name);
+            const digest = `sha256:${createHash('sha256').update(data).digest('hex')}`;
+            if (asset && (asset.state !== 'uploaded' || asset.digest !== digest)) {
+              throw new Error(`The existing ${name} differs from the tested tarball; the draft was left intact.`);
+            }
+            if (!asset) {
+              await github.rest.repos.uploadReleaseAsset({
+                ...repo, release_id: draft.id, name, data,
+                headers: { 'content-type': 'application/gzip', 'content-length': data.length },
+              });
+            }
+            await core.summary.addLink(`Review and publish the ${tag} draft`, draft.html_url).write();
+
+  npm:
+    name: Stage on npm
+    if: inputs.stage && github.repository == 'ryanmeador/opencode-linklet'
+    needs: package
+    runs-on: ubuntu-24.04
+    environment: npm-staging
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: release-package
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm install --global npm@11.21.3 --ignore-scripts
+      - name: Verify the release tag
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_COMMIT: ${{ needs.package.outputs.commit }}
+        with:
+          script: |
+            const tag = process.env.RELEASE_TAG;
+            const { data: commit } = await github.rest.repos.getCommit({ ...context.repo, ref: `tags/${tag}` });
+            if (commit.sha !== process.env.RELEASE_COMMIT) throw new Error(`Tag ${tag} moved after validation.`);
+      - name: Submit tarball for approval
+        env:
+          TARBALL: ${{ needs.package.outputs.tarball }}
+        run: |
+          # The dispatch SHA identifies the workflow, while the release tag may point to an older commit.
+          npm stage publish "./$TARBALL" --access public --ignore-scripts --provenance=false
+          echo 'Approve the package under **Staged Packages** on [npmjs.com](https://www.npmjs.com/), or run `npm stage approve <stage-id>` with the ID in this step’s log.' >> "$GITHUB_STEP_SUMMARY"
