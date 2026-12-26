@@ -34,6 +34,12 @@ export async function register(ctx: Plugin.Context, service: () => Promise<Linkl
       await (await service()).permissionHook(event);
     });
     await ctx.tool.transform(editor => {
+      editor.update("opencode_session_prompt", tool => {
+        tool.description = "Submit a user turn to another independent session only when the human explicitly asks for a user turn on their behalf. For all agent-to-agent messages, assignments, and replies, use linklet_send_message, even when the human asks you to contact the session.";
+      });
+      editor.update("opencode_session_create", tool => {
+        tool.description += " For an agent-to-agent assignment, omit prompt and send it with linklet_send_message after creation. Use prompt only when the human explicitly asks for a user turn on their behalf.";
+      });
       editor.namespace({ name: "linklet", description: "Find projects and sessions, create independent sessions, and exchange messages. Use the native subagent tool for self-contained delegated tasks." });
       editor.add({ name: "find_projects", description: "Find registered projects and saved checkout directories, including projects with no sessions. Searches this project unless all is true. Ask the human which project to use if several match.",
         input: object({
@@ -80,7 +86,7 @@ export async function register(ctx: Plugin.Context, service: () => Promise<Linkl
         options: { namespace: "linklet", permission: actions.create, codemode: true },
         execute: async (input, call) => toolResult(await (await service()).create(input as CreateInput, call), createText),
       });
-      editor.add({ name: "send_message", description: "Send a peer coordination message to one session ID. Use native session prompting for a straightforward user-requested instruction when available. Acceptance is not completion. Do not retry uncertain sends or send receipt-only acknowledgements.",
+      editor.add({ name: "send_message", description: "Send an attributed peer message, assignment, or reply to one session ID, including when the user asks you to contact another session. Acceptance is not completion. Do not retry uncertain sends or send receipt-only acknowledgements.",
         input: object({
           sessionID: { ...string, description: "Exact recipient session ID. No names, parent/creator aliases, or multiple recipients. Known IDs can be messaged across projects, subject to permissions." },
           text: { type: "string", description: "Complete message text, including whitespace; maximum 65,536 UTF-8 bytes. Oversize messages fail without truncation or automatic splitting." },
@@ -99,9 +105,12 @@ export async function register(ctx: Plugin.Context, service: () => Promise<Linkl
       const creator = await ctx.storage.get(`v1/creator/${encodeURIComponent(session.id)}`);
       event.system.push({ type: "text", text: [
         "Use the native subagent tool for delegated tasks and follow-ups, and rely on its result delivery. " +
-        "When available, use native session and worktree tools for user-requested setup in this project and native session prompting for straightforward user instructions. " +
-        "Use Linklet for project-aware placement, destination defaults, discovery, and peer coordination. Independent sessions do not inherit this conversation. " +
-        "Request replies for results or failures; Linklet creation does not preapprove peer messages. " +
+        "When available, use native session and worktree tools for user-requested setup in this project. " +
+        "Use Linklet for project-aware placement, destination defaults, and discovery. Independent sessions do not inherit this conversation. " +
+        "Use linklet_send_message for peer messages, assignments, and replies, even when the human asks you to contact another session. " +
+        "Do not use opencode.session.prompt or the prompt argument to opencode.session.create for peer traffic. Reserve them for when the human explicitly wants a user turn submitted on their behalf. " +
+        "For assignments to independent sessions, ask for results or blockers via Linklet when you need the outcome. " +
+        "Linklet creation does not preapprove peer messages. " +
         "Avoid duplicate results, receipt-only acknowledgements, and unnecessary progress checks.",
         guidance,
         session.parentID ? `Parent session (native subagent): ${session.parentID}.` : "",

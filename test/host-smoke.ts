@@ -57,6 +57,7 @@ const client = OpenCode.make({ baseUrl: url, headers: {
 const contract = Rpc.define({ id: "linklet.validation", methods: {
   invoke: { input: { type: "object" }, output: { type: "object" } },
   stored: { input: { type: "object" }, output: {} },
+  toolDescription: { input: { type: "string" }, output: { type: "string" } },
 }, events: {} });
 const rpc = client.rpc(contract);
 const waitForHarness = async () => {
@@ -78,6 +79,15 @@ try {
   const caller = await client.session.create({ location: { directory: project }, agent: "plan", title: "Validation caller" });
   // Session creation need not wait for location plugins to finish activating.
   await waitForHarness();
+  const hostVersion = (await client.server.info()).version;
+  const toolDescription = (id: string) => rpc.toolDescription(id, { location: { directory: project } });
+  // Require both tools on the host pinned in CI; test any that are exposed elsewhere.
+  const nativePrompt = await toolDescription("opencode_session_prompt");
+  assert.ok(typeof nativePrompt === "string");
+  if (hostVersion === "2.6.7" || nativePrompt) assert.match(nativePrompt, /use linklet_send_message/);
+  const nativeCreate = await toolDescription("opencode_session_create");
+  assert.ok(typeof nativeCreate === "string");
+  if (hostVersion === "2.6.7" || nativeCreate) assert.match(nativeCreate, /omit prompt and send it with linklet_send_message/);
   const invoke = async (tool: string, args: object, sessionID = caller.id, agent = "plan") => {
     const result = await rpc.invoke({ tool: `linklet_${tool}`, args, sessionID, agent }, {
       location: { directory: project }, signal: AbortSignal.timeout(15000),
@@ -155,7 +165,6 @@ try {
   // The first Git commit above can change the project ID associated with new
   // sessions while the already-running permission service retains its scope.
   const approvalParent = await client.session.create({ location: { directory: project }, agent: "build" });
-  const hostVersion = (await client.server.info()).version;
   if (hostVersion === "2.6.7")
     assert.notEqual(approvalParent.projectID, caller.projectID, "Regression requires the first commit to change the session project ID");
   const firstChild = await client.session.create({ parentID: approvalParent.id, agent: "plan" });

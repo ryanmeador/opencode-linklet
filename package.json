@@ -1,6 +1,6 @@
 {
   "name": "opencode-linklet",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "MIT",
   "description": "Lightweight peer coordination for independent OpenCode V2 sessions",
   "homepage": "https://github.com/ryanmeador/opencode-linklet#readme",

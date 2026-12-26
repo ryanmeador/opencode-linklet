@@ -59,6 +59,7 @@ jobs:
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "tarball=opencode-linklet-$version.tgz" >> "$GITHUB_OUTPUT"
       - run: npm ci
+      - run: mkdir -p /tmp/opencode
       - run: npm run check
       - name: Install OpenCode for smoke testing
         run: |
@@ -68,7 +69,7 @@ jobs:
         env:
           LINKLET_PACK_DESTINATION: ${{ runner.temp }}/release-package
         run: |
-          mkdir -p /tmp/opencode "$LINKLET_PACK_DESTINATION"
+          mkdir -p "$LINKLET_PACK_DESTINATION"
           npm run test:package
       - name: Audit production dependencies
         id: audit
@@ -107,7 +108,7 @@ jobs:
             const name = process.env.TARBALL;
             const data = readFileSync(name);
             const repo = context.repo;
-            const { data: commit } = await github.rest.repos.getCommit({ ...repo, ref: `tags/${tag}` });
+            const { data: commit } = await github.rest.repos.getCommit({ ...repo, ref: `refs/tags/${tag}` });
             if (commit.sha !== process.env.RELEASE_COMMIT) throw new Error(`Tag ${tag} moved after validation.`);
 
             const releases = await github.paginate(github.rest.repos.listReleases, repo);
@@ -117,8 +118,10 @@ jobs:
             let [draft] = matching;
             if (draft && !draft.draft) throw new Error(`Release ${tag} is already published.`);
             if (!draft) {
+              // The verified tag already exists. Sending its commit as target_commitish
+              // can trigger an Actions token restriction when workflow files differ from main.
               ({ data: draft } = await github.rest.repos.createRelease({
-                ...repo, tag_name: tag, target_commitish: commit.sha,
+                ...repo, tag_name: tag,
                 name: tag, draft: true, generate_release_notes: true,
               }));
             }
@@ -166,7 +169,7 @@ jobs:
         with:
           script: |
             const tag = process.env.RELEASE_TAG;
-            const { data: commit } = await github.rest.repos.getCommit({ ...context.repo, ref: `tags/${tag}` });
+            const { data: commit } = await github.rest.repos.getCommit({ ...context.repo, ref: `refs/tags/${tag}` });
             if (commit.sha !== process.env.RELEASE_COMMIT) throw new Error(`Tag ${tag} moved after validation.`);
       - name: Submit tarball for approval
         env:
