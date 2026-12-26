@@ -230,7 +230,12 @@ framework, custom broker, or native provenance implementation is needed for MVP.
   Mid-task corrections, blockers, and useful asynchronous coordination remain
   appropriate.
 - Prefer native worktree/session tools for simple user-requested setup in the
-  current project, and native session prompting for a direct user instruction.
+  current project. Use Linklet for peer messages and assignments, including
+  when the human asks an agent to contact another session. Reserve native
+  prompting, including the initial prompt on native creation, for cases where
+  the human explicitly wants a user turn submitted on their behalf. OpenCode's
+  native cross-session tools can add a sender notice to the model input, but the
+  prompt still appears as a user turn in the timeline and does not route replies.
 - Persistent sessions do not automatically forward final responses. Instruct
   them to message results/failures when requested; no wait/subscription tool.
 - Received-message expansion belongs to OpenCode, not a replacement plugin

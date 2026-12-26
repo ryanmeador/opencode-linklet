@@ -7,6 +7,7 @@ const linklet: typeof import("../../src/index.js")["default"] =
 const contract = Rpc.define({ id: "linklet.validation", methods: {
   invoke: { input: { type: "object" }, output: { type: "object" } },
   stored: { input: { type: "object" }, output: {} },
+  toolDescription: { input: { type: "string" }, output: { type: "string" } },
 }, events: {} });
 export default Plugin.define({ id: "linklet", async setup(ctx) {
   await linklet.setup(ctx);
@@ -20,5 +21,6 @@ export default Plugin.define({ id: "linklet", async setup(ctx) {
       return tool.execute(input.args, context as unknown as Parameters<typeof tool.execute>[1]);
     },
     stored: async (value) => (await ctx.storage.get((value as { key: string }).key)) ?? null,
+    toolDescription: async (id) => (await ctx.tool.list()).find(tool => tool.id === id)?.description ?? "",
   });
 } });

@@ -25,6 +25,9 @@ return result.sessions;
 
 Use a returned `sessionID` with `linklet_send_message`. Linklet includes the
 sender's ID so recipients can reply, subject to peer messaging permissions.
+Use it for peer messages, assignments, and replies even if a human asked you to
+contact the session. A normal final response stays in the recipient's session.
+
 For a user-requested investigation in another registered project, provide
 sufficient context and explicitly request results or failures back:
 
@@ -42,7 +45,12 @@ start with fresh context and do not automatically forward their final responses.
 For self-contained native subagents, rely on native result delivery instead.
 On hosts with native session tools, prefer `opencode.worktree_create` followed
 by `opencode.session.create` for a straightforward same-project worktree and
-session. Use `opencode.session.prompt` for direct user-requested instructions.
+session. Reserve `opencode.session.prompt` and the `prompt` argument on native
+creation for cases where the human explicitly wants a user turn submitted on
+their behalf. OpenCode can add a sender notice to the receiving model's input,
+but these prompts appear as user turns in the timeline and do not route a
+response back. For a peer assignment after native creation, create the session
+without `prompt` and send the assignment with `linklet_send_message`.
 
 ## Discovery
 

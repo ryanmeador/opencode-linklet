@@ -5,7 +5,7 @@ import { register } from "../src/index.js";
 import { compatibilityGuidance } from "../src/transport.js";
 import { call, fixture, session } from "./helpers.js";
 
-async function registered() {
+async function registered(nativeTools = new Map<string, { description: string }>()) {
   const f = fixture();
   const hooks = new Map<string, (event: any) => Promise<void>>();
   const tools: { name: string; input: any; output: any; options: { permission: string; codemode: boolean }; execute: (input: unknown, context: typeof call) => Promise<{ output: any; content: string }> }[] = [];
@@ -16,7 +16,12 @@ async function registered() {
   const ctx = { ...f.ctx,
     event: { subscribe: async function* () {} },
     tool: { hook: hook("tool"), transform: async (callback: (editor: unknown) => void) => {
-      callback({ namespace: () => {}, add: (tool: typeof tools[number]) => tools.push(tool) });
+      callback({ namespace: () => {}, add: (tool: typeof tools[number]) => tools.push(tool),
+        update: (id: string, change: (tool: { description: string }) => void) => {
+          const tool = nativeTools.get(id);
+          if (tool) change(tool);
+        },
+      });
       return { dispose: async () => {} };
     } },
     permission: { ...f.ctx.permission, hook: hook("permission") },
@@ -25,6 +30,15 @@ async function registered() {
   await register(ctx, async () => f.linklet, f.linklet.transport.guidance);
   return { ...f, hooks, tools };
 }
+test("native prompt and creation tool descriptions direct peer traffic to Linklet", async () => {
+  const prompt = { description: "Send a user-requested instruction to another independent session." };
+  const create = { description: "Create independent sessions in existing directories." };
+  await registered(new Map([["opencode_session_prompt", prompt], ["opencode_session_create", create]]));
+  assert.match(prompt.description, /only when the human explicitly asks for a user turn/);
+  assert.match(prompt.description, /use linklet_send_message, even when the human asks you to contact the session/);
+  assert.match(create.description, /^Create independent sessions in existing directories\./);
+  assert.match(create.description, /omit prompt and send it with linklet_send_message after creation/);
+});
 test("registers exactly four focused tools, with independent capability permissions and closed schemas", async () => {
   const f = await registered();
   assert.deepEqual(f.tools.map(tool => tool.name), ["find_projects", "find_sessions", "create_session", "send_message"]);
@@ -108,5 +122,7 @@ test("context provides parent and creator separately, omits own ID, and keeps pr
   assert.match(text, /independent-creator/);
   assert.match(text, /not its parent/);
   assert.ok(text.includes(compatibilityGuidance), "Sessions receive the collaboration and escalation guidance");
+  assert.match(text, /Use linklet_send_message for peer messages, assignments, and replies, even when the human asks you to contact another session/);
+  assert.match(text, /Do not use opencode\.session\.prompt or the prompt argument to opencode\.session\.create for peer traffic/);
   assert.equal(text.includes(call.sessionID), false);
 });

@@ -65,7 +65,7 @@ and OpenCode policies still apply.
 ## Configuration
 
 For a project-only install, add `"opencode-linklet"` to `plugins` in the
-project's `opencode.jsonc`. Use `opencode-linklet@0.1.1` in the install command
+project's `opencode.jsonc`. Use `opencode-linklet@0.1.2` in the install command
 or config to pin that version. Run `opencode plugin check` to check for updates
 and `opencode plugin update opencode-linklet` to update an unpinned install.
 
